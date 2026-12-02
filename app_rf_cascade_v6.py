@@ -1,12 +1,12 @@
 """
-Simulador Interactivo de Cascada de RF para Front-End Receiver (FER) - Versión 6.9
+Simulador Interactivo de Cascada de RF para Front-End Receiver (FER) - Versión 7.0
 Autor: Jaime | Libro: Fundamentos y Diseño de Sistemas de Guerra Electrónica / ESM
 
-Mejoras v6.9:
-1. Exportación CSV compatible con Excel en español (sep=';', decimal=',', utf-8-sig).
-2. Importación de cadenas desde CSV exportados previamente con reconstrucción completa.
-3. Claves dinámicas por plantilla en 'Añadir Etapa' para evitar reseteos a 0.0 dB.
-4. Actualización síncrona inmediata del Diagrama Esquemático mediante callbacks (on_change).
+Mejoras v7.0:
+1. Modelado físico de saturación propagada etapa por etapa (Psig Real y SNR Real).
+2. Comparación gráfica directa entre respuesta lineal (pequeña señal) y respuesta saturada.
+3. Exportación CSV compatible con Excel en español (sep=';', decimal=',', utf-8-sig) e importación de CSV.
+4. Claves dinámicas por plantilla en 'Añadir Etapa' y diagrama esquemático síncrono.
 """
 
 import io
@@ -19,7 +19,7 @@ import pandas as pd
 import plotly.graph_objects as go
 
 st.set_page_config(
-    page_title="Simulador FER v6.9 - Jaime",
+    page_title="Simulador FER v7.0 - Jaime",
     page_icon="📡",
     layout="wide"
 )
@@ -94,7 +94,6 @@ def parse_uploaded_csv(uploaded_file):
     new_stages = []
     for _, row in df.iterrows():
         raw_name = str(row["Etapa"]).strip()
-        # Quitar el prefijo numérico "1. ", "2. ", etc. agregado al exportar
         clean_name = re.sub(r"^\d+\.\s*", "", raw_name)
         comp_type = str(row["Tipo"]).strip()
         pn = str(row["PN"]).strip() if "PN" in df.columns and pd.notna(row["PN"]) else "N/A"
@@ -142,9 +141,12 @@ def compute_cascade_v4(stages, b_rf_mhz, b_video_mhz, snr_min_db, pin_rf_dbm, te
     cum_oip2_dbm = np.zeros(n)
     cum_ip1db_dbm = np.zeros(n)
     cum_op1db_dbm = np.zeros(n)
-    sig_level_dbm = np.zeros(n)
+
+    sig_level_dbm = np.zeros(n)       # Respuesta teórica lineal (pequeña señal)
+    sig_real_dbm = np.zeros(n)        # Respuesta física con saturación/limitación propagada
     noise_floor_dbm = np.zeros(n)
-    snr_stage_db = np.zeros(n)
+    snr_stage_db = np.zeros(n)        # SNR teórica lineal
+    snr_real_db = np.zeros(n)         # SNR física con saturación propagada
     pmax_limited_dbm = np.zeros(n)
     is_saturated = [False] * n
 
@@ -160,6 +162,7 @@ def compute_cascade_v4(stages, b_rf_mhz, b_video_mhz, snr_min_db, pin_rf_dbm, te
     inv_iip2_mw = 0.0
     inv_ip1db_mw = 0.0
     running_pmax_limited = 999.0
+    current_sig_real = pin_rf_dbm
 
     for i, stg in enumerate(stages):
         g_i_db = float(stg["gain_db"])
@@ -214,18 +217,31 @@ def compute_cascade_v4(stages, b_rf_mhz, b_video_mhz, snr_min_db, pin_rf_dbm, te
         cum_ip1db_dbm[i] = mw_to_dbm(1.0 / inv_ip1db_mw)
         cum_op1db_dbm[i] = cum_ip1db_dbm[i] + cum_gain_db[i]
 
+        # 1. Señal lineal teórica (pequeña señal sin recorte)
         sig_level_dbm[i] = pin_rf_dbm + cum_gain_db[i]
+
+        # 2. Propagación física de potencia con techo de salida por etapa
+        p_out_unclipped = current_sig_real + g_i_db
+        stage_ceiling = min(op1_i_dbm, opmax_stage) if opmax_stage < 200.0 else op1_i_dbm
+
+        if p_out_unclipped >= stage_ceiling:
+            is_saturated[i] = True
+            current_sig_real = stage_ceiling
+        else:
+            current_sig_real = p_out_unclipped
+
+        sig_real_dbm[i] = current_sig_real
+
+        # Piso de ruido y SNR (teórica vs real)
         noise_floor_dbm[i] = kt0_dbm_mhz + 10.0 * np.log10(b_rf_mhz) + cum_nf_db[i] + cum_gain_db[i]
         snr_stage_db[i] = sig_level_dbm[i] - noise_floor_dbm[i]
+        snr_real_db[i] = sig_real_dbm[i] - noise_floor_dbm[i]
 
         if opmax_stage < 200.0:
             running_pmax_limited = min(running_pmax_limited + g_i_db, opmax_stage)
         else:
             running_pmax_limited = running_pmax_limited + g_i_db
         pmax_limited_dbm[i] = min(running_pmax_limited, cum_op1db_dbm[i])
-
-        if sig_level_dbm[i] >= cum_op1db_dbm[i] or (opmax_stage < 200.0 and sig_level_dbm[i] >= opmax_stage):
-            is_saturated[i] = True
 
     total_nf = cum_nf_db[-1]
     total_gain = cum_gain_db[-1]
@@ -265,9 +281,11 @@ def compute_cascade_v4(stages, b_rf_mhz, b_video_mhz, snr_min_db, pin_rf_dbm, te
         "OP1 Acum [dBm]": np.round(cum_op1db_dbm, 2),
         "OIP3 Acum [dBm]": np.round(cum_oip3_dbm, 2),
         "OIP2 Acum [dBm]": np.round(cum_oip2_dbm, 2),
-        "Psig [dBm]": np.round(sig_level_dbm, 2),
+        "Psig Lineal [dBm]": np.round(sig_level_dbm, 2),
+        "Psig Real (Sat) [dBm]": np.round(sig_real_dbm, 2),
         "Pnoise [dBm]": np.round(noise_floor_dbm, 2),
-        "SNR [dB]": np.round(snr_stage_db, 2),
+        "SNR Lineal [dB]": np.round(snr_stage_db, 2),
+        "SNR Real (Sat) [dB]": np.round(snr_real_db, 2),
         "PMaxLimited [dBm]": np.round(pmax_limited_dbm, 2),
         "Estado": ["⚠️ SATURADO" if sat else "✅ Lineal" for sat in is_saturated]
     })
@@ -293,8 +311,10 @@ def compute_cascade_v4(stages, b_rf_mhz, b_video_mhz, snr_min_db, pin_rf_dbm, te
         "cum_oip3_dbm": cum_oip3_dbm,
         "cum_oip2_dbm": cum_oip2_dbm,
         "sig_level_dbm": sig_level_dbm,
+        "sig_real_dbm": sig_real_dbm,
         "noise_floor_dbm": noise_floor_dbm,
         "snr_stage_db": snr_stage_db,
+        "snr_real_db": snr_real_db,
         "pmax_limited_dbm": pmax_limited_dbm,
         "calc_ip1_list": calc_ip1_list,
         "is_saturated": is_saturated,
@@ -372,7 +392,7 @@ def sync_stage_field(idx: int, field: str, widget_key: str, is_passive: bool = F
 
 
 def main():
-    st.title("📡 Simulador de Cascada de RF - Front-End Receiver (FER) v6.9")
+    st.title("📡 Simulador de Cascada de RF - Front-End Receiver (FER) v7.0")
     st.caption("Autor: **Jaime Huenuqueo Salazar** | *Libro: Fundamentos y Diseño de Sistemas de Guerra Electrónica / ESM*")
 
     if "warn_passive_gain" not in st.session_state:
@@ -724,10 +744,13 @@ def main():
 
     if any(summary["is_saturated"]):
         sat_names = [results_df.loc[i, "Etapa"] for i, sat in enumerate(summary["is_saturated"]) if sat]
+        pout_real_final = summary["sig_real_dbm"][-1]
         st.error(
-            f"🚨 **¡SATURACIÓN DETECTADA!** Etapas en compresión con Pin = {pin_rf_dbm} dBm: **{', '.join(sat_names)}**.")
+            f"🚨 **¡SATURACIÓN / LIMITACIÓN DETECTADA!** Con Pin = {pin_rf_dbm} dBm entran en recorte: **{', '.join(sat_names)}**. "
+            f"La potencia real de salida queda limitada en **{pout_real_final:.1f} dBm**."
+        )
     else:
-        st.success(f"✅ **Operación Lineal Verificada:** Sin compresión para Pin = {pin_rf_dbm} dBm.")
+        st.success(f"✅ **Operación Lineal Verificada:** Sin compresión ni recorte para Pin = {pin_rf_dbm} dBm.")
 
     m1, m2, m3, m4, m5 = st.columns(5)
     m1.metric("Frecuencia f_calc", f"{f_calc_ghz:.2f} GHz")
@@ -748,23 +771,18 @@ def main():
     st.subheader("📈 Gráfica de Cascada con Parámetro Seleccionable")
 
     param_options = {
-        "Psig": {"col": "Psig [dBm]", "y_label": "Nivel de Señal de RF (dBm)", "color": "#29B6F6", "unit": "dBm"},
-        "NF Friis": {"col": "NF Acum Friis [dB]", "y_label": "Figura de Ruido Acumulada Friis (dB)", "color": "#FF5252",
-                     "unit": "dB"},
-        "NF Etapa": {"col": "NF Etapa [dB]", "y_label": "Figura de Ruido Nominal de la Etapa (dB)", "color": "#FF7A00",
-                     "unit": "dB"},
+        "Psig": {"col": "Psig Lineal [dBm]", "y_label": "Nivel de Señal de RF (dBm)", "color": "#29B6F6", "unit": "dBm"},
+        "Psig Real (Sat)": {"col": "Psig Real (Sat) [dBm]", "y_label": "Nivel de Señal Real con Saturación (dBm)", "color": "#00E676", "unit": "dBm"},
+        "NF Friis": {"col": "NF Acum Friis [dB]", "y_label": "Figura de Ruido Acumulada Friis (dB)", "color": "#FF5252", "unit": "dB"},
+        "NF Etapa": {"col": "NF Etapa [dB]", "y_label": "Figura de Ruido Nominal de la Etapa (dB)", "color": "#FF7A00", "unit": "dB"},
         "Gain": {"col": "Gain Acum [dB]", "y_label": "Ganancia Acumulada (dB)", "color": "#00E676", "unit": "dB"},
-        "OIP2": {"col": "OIP2 Acum [dBm]", "y_label": "Punto de Intercepción OIP2 Acumulado (dBm)", "color": "#E040FB",
-                 "unit": "dBm"},
-        "OIP3": {"col": "OIP3 Acum [dBm]", "y_label": "Punto de Intercepción OIP3 Acumulado (dBm)", "color": "#AB47BC",
-                 "unit": "dBm"},
-        "Pnoise": {"col": "Pnoise [dBm]", "y_label": "Piso de Ruido Térmico Integrado (dBm)", "color": "#90A4AE",
-                   "unit": "dBm"},
-        "SNR": {"col": "SNR [dB]", "y_label": "Relación Señal a Ruido SNR (dB)", "color": "#FFD600", "unit": "dB"},
-        "OP1db": {"col": "OP1 Acum [dBm]", "y_label": "Límite de Compresión OP1dB (dBm)", "color": "#FF9800",
-                  "unit": "dBm"},
-        "PMaxLimited": {"col": "PMaxLimited [dBm]", "y_label": "Potencia Máxima Limitada (dBm)", "color": "#D50000",
-                        "unit": "dBm"}
+        "OIP2": {"col": "OIP2 Acum [dBm]", "y_label": "Punto de Intercepción OIP2 Acumulado (dBm)", "color": "#E040FB", "unit": "dBm"},
+        "OIP3": {"col": "OIP3 Acum [dBm]", "y_label": "Punto de Intercepción OIP3 Acumulado (dBm)", "color": "#AB47BC", "unit": "dBm"},
+        "Pnoise": {"col": "Pnoise [dBm]", "y_label": "Piso de Ruido Térmico Integrado (dBm)", "color": "#90A4AE", "unit": "dBm"},
+        "SNR": {"col": "SNR Lineal [dB]", "y_label": "Relación Señal a Ruido SNR (dB)", "color": "#FFD600", "unit": "dB"},
+        "SNR Real (Sat)": {"col": "SNR Real (Sat) [dB]", "y_label": "SNR Real con Saturación Propagada (dB)", "color": "#00E676", "unit": "dB"},
+        "OP1db": {"col": "OP1 Acum [dBm]", "y_label": "Límite de Compresión OP1dB (dBm)", "color": "#FF9800", "unit": "dBm"},
+        "PMaxLimited": {"col": "PMaxLimited [dBm]", "y_label": "Potencia Máxima Limitada (dBm)", "color": "#D50000", "unit": "dBm"}
     }
 
     col_sel1, col_sel2 = st.columns(2)
@@ -780,13 +798,21 @@ def main():
 
     fig = go.Figure()
     fig.add_trace(go.Scatter(
-        x=stage_names, y=y_values, mode="lines+markers+text", name=selected_param,
+        x=stage_names, y=y_values, mode="lines+markers+text",
+        name="Psig Lineal (Pequeña Señal)" if selected_param == "Psig" else selected_param,
         text=[f"{v:.1f} {param_info['unit']}" for v in y_values], textposition="top center",
         marker=dict(size=12, color=param_info["color"], line=dict(width=2, color="#FFFFFF")),
         line=dict(color=param_info["color"], width=3)
     ))
 
     if selected_param == "Psig":
+        fig.add_trace(go.Scatter(
+            x=stage_names, y=results_df["Psig Real (Sat) [dBm]"], mode="lines+markers+text",
+            name="Psig Real (con Saturación)",
+            text=[f"{v:.1f}" for v in results_df["Psig Real (Sat) [dBm]"]], textposition="bottom center",
+            marker=dict(size=10, color="#00E676", symbol="diamond"),
+            line=dict(color="#00E676", width=3)
+        ))
         fig.add_trace(go.Scatter(
             x=stage_names, y=results_df["OP1 Acum [dBm]"], mode="lines+markers",
             name="Límite OP1dB Salida", line=dict(color="#FF9800", width=2, dash="dash")
@@ -798,6 +824,14 @@ def main():
         fig.add_trace(go.Scatter(
             x=stage_names, y=results_df["Pnoise [dBm]"], mode="lines",
             name="Piso Ruido Pnoise", line=dict(color="#90A4AE", width=2, dash="dot")
+        ))
+
+    if selected_param == "SNR":
+        fig.add_trace(go.Scatter(
+            x=stage_names, y=results_df["SNR Real (Sat) [dB]"], mode="lines+markers",
+            name="SNR Real (con Saturación)",
+            marker=dict(size=9, color="#00E676", symbol="diamond"),
+            line=dict(color="#00E676", width=3)
         ))
 
     if selected_param == "NF Friis":
@@ -852,7 +886,12 @@ def main():
         $$\frac{1}{iip_{2,\text{acum (mW)}}} = \sum_{i=1}^N \frac{g_{\text{acum, prev}, i}^2}{iip_{2, i (\text{mW})}}$$
         $$OIP_{3,\text{acum}} = IIP_{3,\text{acum}} + G_{\text{total}}, \quad OIP_{2,\text{acum}} = IIP_{2,\text{acum}} + G_{\text{total}}$$
 
-        #### 3. Sensibilidad del Receptor
+        #### 3. Propagación de Saturación y Limitación de Potencia
+        Para señales de gran amplitud, la potencia efectiva a la salida de cada etapa $i$ queda acotada por su techo físico ($P_{\text{techo}, i} = \min(OP_{1\text{dB}, i}, OP_{\text{max}, i})$):
+        $$P_{\text{real}, i} = \min\left(P_{\text{real}, i-1} + G_i,\; P_{\text{techo}, i}\right)$$
+        De esta forma, una etapa saturada o limitada fija el nivel máximo de entrada para las etapas subsiguientes.
+
+        #### 4. Sensibilidad del Receptor
         * **MDS (Minimum Detectable Signal) en Canal RF Superheterodino:**
           $$MDS_{\text{dBm}} = (k T_0)_{\text{dBm/MHz}} + 10 \log_{10}(B_{\text{RF (MHz)}}) + NF_{\text{acum (dB)}} + SNR_{\text{min (dB)}}$$
 
@@ -860,7 +899,7 @@ def main():
           $$TSS_{\text{dBm}} = (k T_0)_{\text{dBm/MHz}} + NF_{\text{acum (dB)}} + 10 \log_{10} \left( 2.5 \cdot B_v + 4 \sqrt{2 B_{\text{RF}} B_v - B_v^2} \right)$$
           *(con $B_{\text{RF}}$ y $B_v$ en MHz).*
 
-        #### 4. Rangos Dinámicos
+        #### 5. Rangos Dinámicos
         * **SFDR (Spurious-Free Dynamic Range):**
           $$SFDR_{\text{dB}} = \frac{2}{3} \left( IIP_{3,\text{acum (dBm)}} - P_{\text{noise, in (dBm)}} \right)$$
         * **IDR (Intermodulation Free / 1dB Dynamic Range):**
