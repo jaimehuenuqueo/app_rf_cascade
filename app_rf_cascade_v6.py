@@ -1,9 +1,16 @@
 """
-Simulador Interactivo de Cascada de RF para Front-End Receiver (FER) - Versión 6.8
+Simulador Interactivo de Cascada de RF para Front-End Receiver (FER) - Versión 6.9
 Autor: Jaime | Libro: Fundamentos y Diseño de Sistemas de Guerra Electrónica / ESM
+
+Mejoras v6.9:
+1. Exportación CSV compatible con Excel en español (sep=';', decimal=',', utf-8-sig).
+2. Importación de cadenas desde CSV exportados previamente con reconstrucción completa.
+3. Claves dinámicas por plantilla en 'Añadir Etapa' para evitar reseteos a 0.0 dB.
+4. Actualización síncrona inmediata del Diagrama Esquemático mediante callbacks (on_change).
 """
 
 import io
+import re
 import uuid
 import qrcode
 import streamlit as st
@@ -12,7 +19,7 @@ import pandas as pd
 import plotly.graph_objects as go
 
 st.set_page_config(
-    page_title="Simulador FER v6.8 - Jaime",
+    page_title="Simulador FER v6.9 - Jaime",
     page_icon="📡",
     layout="wide"
 )
@@ -67,6 +74,59 @@ def generate_qr_code_bytes(url: str):
     img.save(buf, format="PNG")
     buf.seek(0)
     return buf
+
+
+def parse_uploaded_csv(uploaded_file):
+    """Lee un CSV exportado por el simulador (soporta ';' o ',' y decimales ',' o '.') y reconstruye las etapas."""
+    raw_bytes = uploaded_file.getvalue()
+    text = raw_bytes.decode("utf-8-sig", errors="replace")
+
+    first_line = text.splitlines()[0] if text.splitlines() else ""
+    sep = ";" if first_line.count(";") >= first_line.count(",") else ","
+    decimal = "," if sep == ";" else "."
+
+    df = pd.read_csv(io.StringIO(text), sep=sep, decimal=decimal)
+
+    required_cols = {"Etapa", "Tipo", "G [dB]", "NF Etapa [dB]"}
+    if not required_cols.issubset(set(df.columns)):
+        raise ValueError(f"El CSV no contiene las columnas esperadas: {required_cols}")
+
+    new_stages = []
+    for _, row in df.iterrows():
+        raw_name = str(row["Etapa"]).strip()
+        # Quitar el prefijo numérico "1. ", "2. ", etc. agregado al exportar
+        clean_name = re.sub(r"^\d+\.\s*", "", raw_name)
+        comp_type = str(row["Tipo"]).strip()
+        pn = str(row["PN"]).strip() if "PN" in df.columns and pd.notna(row["PN"]) else "N/A"
+
+        gain_db = float(row["G [dB]"])
+        nf_db = float(row["NF Etapa [dB]"])
+        op1 = float(row["OP1 [dBm]"]) if "OP1 [dBm]" in df.columns and pd.notna(row["OP1 [dBm]"]) else 30.0
+        oip3 = float(row["OIP3 [dBm]"]) if "OIP3 [dBm]" in df.columns and pd.notna(row["OIP3 [dBm]"]) else 249.0
+        oip2 = float(row["OIP2 [dBm]"]) if "OIP2 [dBm]" in df.columns and pd.notna(row["OIP2 [dBm]"]) else 249.0
+        opmax = float(row["OPmax [dBm]"]) if "OPmax [dBm]" in df.columns and pd.notna(row["OPmax [dBm]"]) else 249.0
+
+        if is_passive_component(comp_type, clean_name):
+            gain_db = -abs(gain_db)
+            nf_db = abs(gain_db)
+
+        new_stages.append({
+            "id": str(uuid.uuid4())[:8],
+            "name": clean_name,
+            "pn": pn,
+            "type": comp_type,
+            "gain_db": gain_db,
+            "nf_db": nf_db,
+            "op1db_dbm": op1,
+            "oip3_dbm": oip3,
+            "oip2_dbm": oip2,
+            "opmax_dbm": opmax,
+        })
+
+    loaded_f_ghz = float(df["Frecuencia (GHz)"].iloc[0]) if "Frecuencia (GHz)" in df.columns and len(df) > 0 else None
+    loaded_temp_k = float(df["Temp (K)"].iloc[0]) if "Temp (K)" in df.columns and len(df) > 0 else None
+
+    return new_stages, loaded_f_ghz, loaded_temp_k
 
 
 def compute_cascade_v4(stages, b_rf_mhz, b_video_mhz, snr_min_db, pin_rf_dbm, temp_kelvin, f_calc_ghz):
@@ -312,12 +372,38 @@ def sync_stage_field(idx: int, field: str, widget_key: str, is_passive: bool = F
 
 
 def main():
-    st.title("📡 Simulador de Cascada de RF - Front-End Receiver (FER) v6.8")
+    st.title("📡 Simulador de Cascada de RF - Front-End Receiver (FER) v6.9")
     st.caption("Autor: **Jaime Huenuqueo Salazar** | *Libro: Fundamentos y Diseño de Sistemas de Guerra Electrónica / ESM*")
 
     if "warn_passive_gain" not in st.session_state:
         st.session_state["warn_passive_gain"] = False
+    if "f_calc_val" not in st.session_state:
+        st.session_state["f_calc_val"] = 10.0
+    if "temp_kelvin_val" not in st.session_state:
+        st.session_state["temp_kelvin_val"] = 290.0
 
+    # --- IMPORTAR / CARGAR CADENA CSV ---
+    st.sidebar.header("📂 Cargar Cadena Guardada")
+    uploaded_csv = st.sidebar.file_uploader(
+        "Importar CSV de cascada:",
+        type=["csv"],
+        help="Carga un archivo CSV exportado previamente desde este simulador."
+    )
+    if uploaded_csv is not None:
+        if st.sidebar.button("🔄 Aplicar CSV Cargado", use_container_width=True):
+            try:
+                imported_stages, imp_f, imp_t = parse_uploaded_csv(uploaded_csv)
+                st.session_state.stages = imported_stages
+                if imp_f is not None and 0.01 <= imp_f <= 110.0:
+                    st.session_state["f_calc_val"] = imp_f
+                if imp_t is not None and 1.0 <= imp_t <= 600.0:
+                    st.session_state["temp_kelvin_val"] = imp_t
+                st.sidebar.success(f"✅ {len(imported_stages)} etapas cargadas.")
+                st.rerun()
+            except Exception as e:
+                st.sidebar.error(f"Error al leer CSV: {e}")
+
+    st.sidebar.markdown("---")
     st.sidebar.header("🌐 Cobertura Espectral")
     col_f1, col_f2 = st.sidebar.columns(2)
     with col_f1:
@@ -336,16 +422,20 @@ def main():
     st.sidebar.markdown("---")
     st.sidebar.header("⚙️ Parámetros de Operación")
 
+    default_f_calc = float(min(max(st.session_state["f_calc_val"], f_min_ghz), f_max_ghz))
     col_op1, col_op2 = st.sidebar.columns(2)
     with col_op1:
         f_calc_ghz = st.number_input("Frecuencia f_calc (GHz)", min_value=float(f_min_ghz), max_value=float(f_max_ghz),
-                                     value=float(min(max(10.0, f_min_ghz), f_max_ghz)), step=0.5, format="%.2f")
+                                     value=default_f_calc, step=0.5, format="%.2f")
+        st.session_state["f_calc_val"] = f_calc_ghz
     with col_op2:
         st.metric("Frecuencia (MHz)", f"{f_calc_ghz * 1000.0:,.0f} MHz")
 
     col_t1, col_t2 = st.sidebar.columns(2)
     with col_t1:
-        temp_kelvin = st.number_input("Temperatura T (K)", min_value=1.0, max_value=600.0, value=290.0, step=5.0)
+        temp_kelvin = st.number_input("Temperatura T (K)", min_value=1.0, max_value=600.0,
+                                      value=float(st.session_state["temp_kelvin_val"]), step=5.0)
+        st.session_state["temp_kelvin_val"] = temp_kelvin
     with col_t2:
         st.metric("Temp (°C)", f"{temp_kelvin - 273.15:+.1f} °C")
 
@@ -393,7 +483,7 @@ def main():
                                "op1db_dbm": 8.0, "oip3_dbm": 18.0, "oip2_dbm": 38.0, "opmax_dbm": 12.0},
     }
 
-    # --- SECCIÓN AÑADIR ETAPA (CLAVES DINÁMICAS POR PLANTILLA) ---
+    # --- SECCIÓN AÑADIR ETAPA ---
     st.sidebar.markdown("---")
     st.sidebar.header("➕ Añadir Etapa")
     sel_template = st.sidebar.selectbox("Seleccionar Plantilla:", list(component_templates.keys()))
@@ -520,7 +610,6 @@ def main():
         stg_id = stg["id"]
         is_stg_passive = is_passive_component(stg.get("type", ""), stg.get("name", ""))
 
-        # Inicializar claves en session_state si no existen
         if f"name_{stg_id}" not in st.session_state:
             st.session_state[f"name_{stg_id}"] = stg["name"]
         if f"pn_{stg_id}" not in st.session_state:
