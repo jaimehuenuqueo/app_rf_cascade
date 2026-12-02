@@ -1,12 +1,12 @@
 """
-Simulador Interactivo de Cascada de RF para Front-End Receiver (FER) - Versión 7.1
+Simulador Interactivo de Cascada de RF para Front-End Receiver (FER) - Versión 7.2
 Autor: Jaime | Libro: Fundamentos y Diseño de Sistemas de Guerra Electrónica / ESM
 
-Mejoras v7.1:
-1. Separación de componentes de protección/control en dos etapas distintas: 'Diodo Limitador' y 'Diodo PIN'.
-2. Modelado físico de saturación propagada etapa por etapa (Psig Real y SNR Real).
-3. Exportación CSV compatible con Excel en español (sep=';', decimal=',', utf-8-sig) e importación de CSV.
-4. Claves dinámicas por plantilla en 'Añadir Etapa' y diagrama esquemático síncrono.
+Mejoras v7.2:
+1. Exportación CSV enriquecida con Parámetros de Operación y Métricas Clave (compatible con reimportación completa).
+2. Exportación nativa a Excel (.xlsx) con tablas formateadas, métricas clave y gráficas incrustadas.
+3. Separación de componentes 'Diodo Limitador' y 'Diodo PIN'.
+4. Modelado físico de saturación propagada etapa por etapa (Psig Real y SNR Real).
 """
 
 import io
@@ -17,9 +17,12 @@ import streamlit as st
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.chart import LineChart, Reference
 
 st.set_page_config(
-    page_title="Simulador FER v7.1 - Jaime",
+    page_title="Simulador FER v7.2 - Jaime",
     page_icon="📡",
     layout="wide"
 )
@@ -77,16 +80,230 @@ def generate_qr_code_bytes(url: str):
     return buf
 
 
+def build_enriched_csv(results_df: pd.DataFrame, op_params: dict, summary: dict) -> bytes:
+    """Genera un CSV compatible con Excel en español que incluye etapas, parámetros de cálculo y métricas clave."""
+    buf = io.StringIO()
+    # 1. Tabla principal de etapas
+    results_df.to_csv(buf, index=False, sep=';', decimal=',')
+    buf.write("\n")
+
+    # 2. Bloque de Parámetros de Operación
+    df_params = pd.DataFrame([
+        {"Parámetro de Operación": "Frecuencia Mínima F_min [GHz]", "Valor": op_params["f_min_ghz"]},
+        {"Parámetro de Operación": "Frecuencia Máxima F_max [GHz]", "Valor": op_params["f_max_ghz"]},
+        {"Parámetro de Operación": "Ancho de Banda RF (B_RF) [MHz]", "Valor": op_params["b_rf_mhz"]},
+        {"Parámetro de Operación": "Frecuencia de Cálculo f_calc [GHz]", "Valor": op_params["f_calc_ghz"]},
+        {"Parámetro de Operación": "Temperatura del Sistema T [K]", "Valor": op_params["temp_kelvin"]},
+        {"Parámetro de Operación": "Ancho de Banda de Video (B_v) [MHz]", "Valor": op_params["b_video_mhz"]},
+        {"Parámetro de Operación": "SNR Mínimo de Detección [dB]", "Valor": op_params["snr_min_db"]},
+        {"Parámetro de Operación": "Potencia de Entrada Pin [dBm]", "Valor": op_params["pin_rf_dbm"]},
+    ])
+    df_params.to_csv(buf, index=False, sep=';', decimal=',')
+    buf.write("\n")
+
+    # 3. Bloque de Métricas Clave Globales
+    df_metrics = pd.DataFrame([
+        {"Métrica Clave Global": "Ganancia Total de Cascada [dB]", "Valor": round(summary["total_gain_db"], 2)},
+        {"Métrica Clave Global": "Figura de Ruido Friis Total [dB]", "Valor": round(summary["total_nf_db"], 2)},
+        {"Métrica Clave Global": "IP1dB Acumulado Entrada [dBm]", "Valor": round(summary["total_ip1db_dbm"], 2)},
+        {"Métrica Clave Global": "OP1dB Acumulado Salida [dBm]", "Valor": round(summary["total_op1db_dbm"], 2)},
+        {"Métrica Clave Global": "IIP3 Acumulado Entrada [dBm]", "Valor": round(summary["total_iip3_dbm"], 2)},
+        {"Métrica Clave Global": "OIP3 Acumulado Salida [dBm]", "Valor": round(summary["total_oip3_dbm"], 2)},
+        {"Métrica Clave Global": "IIP2 Acumulado Entrada [dBm]", "Valor": round(summary["total_iip2_dbm"], 2)},
+        {"Métrica Clave Global": "OIP2 Acumulado Salida [dBm]", "Valor": round(summary["total_oip2_dbm"], 2)},
+        {"Métrica Clave Global": "Sensibilidad MDS (Canal RF) [dBm]", "Valor": round(summary["mds_rf_dbm"], 2)},
+        {"Métrica Clave Global": "Sensibilidad Tangencial TSS (DLVA) [dBm]", "Valor": round(summary["tss_video_dbm"], 2)},
+        {"Métrica Clave Global": "Rango Dinámico Libre de Espurias SFDR [dB]", "Valor": round(summary["sfdr_db"], 2)},
+        {"Métrica Clave Global": "Rango Dinámico Instantáneo IDR [dB]", "Valor": round(summary["idr_db"], 2)},
+        {"Métrica Clave Global": "Potencia Real de Salida (con Saturación) [dBm]", "Valor": round(float(summary["sig_real_dbm"][-1]), 2)},
+    ])
+    df_metrics.to_csv(buf, index=False, sep=';', decimal=',')
+
+    return buf.getvalue().encode("utf-8-sig")
+
+
+def build_excel_report(results_df: pd.DataFrame, op_params: dict, summary: dict) -> bytes:
+    """Genera un libro Excel (.xlsx) con tablas formateadas, parámetros, métricas clave y gráficas nativas."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Cascada y Métricas"
+
+    header_fill = PatternFill(start_color="1A365D", end_color="1A365D", fill_type="solid")
+    sub_fill = PatternFill(start_color="2B6CB0", end_color="2B6CB0", fill_type="solid")
+    zebra_fill = PatternFill(start_color="F7FAFC", end_color="F7FAFC", fill_type="solid")
+    header_font = Font(color="FFFFFF", bold=True, size=10)
+    title_font = Font(color="1A365D", bold=True, size=13)
+    bold_font = Font(bold=True, size=10)
+    thin_border = Border(
+        left=Side(style="thin", color="CBD5E0"),
+        right=Side(style="thin", color="CBD5E0"),
+        top=Side(style="thin", color="CBD5E0"),
+        bottom=Side(style="thin", color="CBD5E0"),
+    )
+
+    # Título
+    ws["A1"] = "Simulador de Cascada de RF - Front-End Receiver (FER)"
+    ws["A1"].font = title_font
+    ws["A2"] = f"Evaluación @ f_calc = {op_params['f_calc_ghz']:.2f} GHz | T = {op_params['temp_kelvin']:.1f} K | Pin = {op_params['pin_rf_dbm']:.1f} dBm"
+    ws["A2"].font = Font(italic=True, color="4A5568", size=10)
+
+    # Tabla 1: Etapas de Cascada (fila 4 en adelante)
+    start_row_stages = 4
+    cols = list(results_df.columns)
+    for c_idx, col_name in enumerate(cols, start=1):
+        cell = ws.cell(row=start_row_stages, column=c_idx, value=col_name)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = thin_border
+
+    for r_idx, row in enumerate(results_df.itertuples(index=False), start=start_row_stages + 1):
+        for c_idx, val in enumerate(row, start=1):
+            cell = ws.cell(row=r_idx, column=c_idx, value=val)
+            cell.border = thin_border
+            if (r_idx - start_row_stages) % 2 == 0:
+                cell.fill = zebra_fill
+            if isinstance(val, (int, float)):
+                cell.number_format = "0.00"
+                cell.alignment = Alignment(horizontal="right")
+
+    end_row_stages = start_row_stages + len(results_df)
+
+    # Tabla 2 (Izquierda): Parámetros de Operación
+    row_blocks = end_row_stages + 3
+    ws.cell(row=row_blocks, column=1, value="Parámetros de Operación").fill = sub_fill
+    ws.cell(row=row_blocks, column=1).font = header_font
+    ws.cell(row=row_blocks, column=2, value="Valor").fill = sub_fill
+    ws.cell(row=row_blocks, column=2).font = header_font
+
+    params_rows = [
+        ("Frecuencia Mínima F_min [GHz]", op_params["f_min_ghz"]),
+        ("Frecuencia Máxima F_max [GHz]", op_params["f_max_ghz"]),
+        ("Ancho de Banda RF (B_RF) [MHz]", op_params["b_rf_mhz"]),
+        ("Frecuencia de Cálculo f_calc [GHz]", op_params["f_calc_ghz"]),
+        ("Temperatura del Sistema T [K]", op_params["temp_kelvin"]),
+        ("Ancho de Banda de Video (B_v) [MHz]", op_params["b_video_mhz"]),
+        ("SNR Mínimo de Detección [dB]", op_params["snr_min_db"]),
+        ("Potencia de Entrada Pin [dBm]", op_params["pin_rf_dbm"]),
+    ]
+    for offset, (p_label, p_val) in enumerate(params_rows, start=1):
+        c1 = ws.cell(row=row_blocks + offset, column=1, value=p_label)
+        c2 = ws.cell(row=row_blocks + offset, column=2, value=round(float(p_val), 2))
+        c1.border = thin_border
+        c2.border = thin_border
+        c2.number_format = "0.00"
+
+    # Tabla 3 (Derecha): Métricas Clave Globales
+    ws.cell(row=row_blocks, column=4, value="Métricas Clave Globales").fill = sub_fill
+    ws.cell(row=row_blocks, column=4).font = header_font
+    ws.cell(row=row_blocks, column=5, value="Resultado").fill = sub_fill
+    ws.cell(row=row_blocks, column=5).font = header_font
+
+    metrics_rows = [
+        ("Ganancia Total [dB]", summary["total_gain_db"]),
+        ("Figura de Ruido Friis Total [dB]", summary["total_nf_db"]),
+        ("IP1dB Acumulado [dBm]", summary["total_ip1db_dbm"]),
+        ("OP1dB Salida [dBm]", summary["total_op1db_dbm"]),
+        ("IIP3 Acumulado [dBm]", summary["total_iip3_dbm"]),
+        ("OIP3 Salida [dBm]", summary["total_oip3_dbm"]),
+        ("IIP2 Acumulado [dBm]", summary["total_iip2_dbm"]),
+        ("OIP2 Salida [dBm]", summary["total_oip2_dbm"]),
+        ("Sensibilidad MDS (RF) [dBm]", summary["mds_rf_dbm"]),
+        ("Sensibilidad Tangencial TSS (DLVA) [dBm]", summary["tss_video_dbm"]),
+        ("SFDR [dB]", summary["sfdr_db"]),
+        ("IDR [dB]", summary["idr_db"]),
+        ("Potencia Real Salida (Sat) [dBm]", float(summary["sig_real_dbm"][-1])),
+    ]
+    for offset, (m_label, m_val) in enumerate(metrics_rows, start=1):
+        c1 = ws.cell(row=row_blocks + offset, column=4, value=m_label)
+        c2 = ws.cell(row=row_blocks + offset, column=5, value=round(float(m_val), 2))
+        c1.font = bold_font
+        c1.border = thin_border
+        c2.border = thin_border
+        c2.number_format = "0.00"
+
+    # Ajuste automático de ancho de columnas
+    for col in ws.columns:
+        col_letter = col[0].column_letter
+        max_len = max((len(str(cell.value or "")) for cell in col), default=10)
+        ws.column_dimensions[col_letter].width = min(max(max_len + 3, 12), 42)
+
+    # Pestaña 2: Gráficas nativas de Excel
+    ws_charts = wb.create_sheet(title="Gráficas")
+    cats = Reference(ws, min_col=1, min_row=start_row_stages + 1, max_row=end_row_stages)
+
+    def add_line_chart(title, y_title, col_indices, anchor):
+        chart = LineChart()
+        chart.title = title
+        chart.style = 10
+        chart.y_axis.title = y_title
+        chart.x_axis.title = "Etapas de la Cadena"
+        chart.width = 18
+        chart.height = 10
+        for c_idx in col_indices:
+            data_ref = Reference(ws, min_col=c_idx, min_row=start_row_stages, max_row=end_row_stages)
+            chart.add_data(data_ref, titles_from_data=True)
+        chart.set_categories(cats)
+        ws_charts.add_chart(chart, anchor)
+
+    idx_psig_lin = cols.index("Psig Lineal [dBm]") + 1
+    idx_psig_sat = cols.index("Psig Real (Sat) [dBm]") + 1
+    idx_op1_acum = cols.index("OP1 Acum [dBm]") + 1
+    idx_pnoise = cols.index("Pnoise [dBm]") + 1
+    idx_nf_acum = cols.index("NF Acum Friis [dB]") + 1
+    idx_gain_acum = cols.index("Gain Acum [dB]") + 1
+    idx_snr_lin = cols.index("SNR Lineal [dB]") + 1
+    idx_snr_sat = cols.index("SNR Real (Sat) [dB]") + 1
+
+    add_line_chart(
+        "Nivel de Señal: Lineal vs Real (Saturada) [dBm]",
+        "Potencia [dBm]",
+        [idx_psig_lin, idx_psig_sat, idx_op1_acum, idx_pnoise],
+        "A1"
+    )
+    add_line_chart(
+        "Figura de Ruido Friis Acumulada y Ganancia Acumulada [dB]",
+        "dB",
+        [idx_nf_acum, idx_gain_acum],
+        "K1"
+    )
+    add_line_chart(
+        "Evolución de SNR: Lineal vs Real (Saturada) [dB]",
+        "SNR [dB]",
+        [idx_snr_lin, idx_snr_sat],
+        "A21"
+    )
+
+    out_buf = io.BytesIO()
+    wb.save(out_buf)
+    out_buf.seek(0)
+    return out_buf.getvalue()
+
+
 def parse_uploaded_csv(uploaded_file):
-    """Lee un CSV exportado por el simulador (soporta ';' o ',' y decimales ',' o '.') y reconstruye las etapas."""
+    """Lee un CSV exportado por el simulador (con o sin bloques de parámetros/métricas) y reconstruye etapas y parámetros."""
     raw_bytes = uploaded_file.getvalue()
     text = raw_bytes.decode("utf-8-sig", errors="replace")
 
-    first_line = text.splitlines()[0] if text.splitlines() else ""
+    lines = text.splitlines()
+    first_line = lines[0] if lines else ""
     sep = ";" if first_line.count(";") >= first_line.count(",") else ","
     decimal = "," if sep == ";" else "."
 
-    df = pd.read_csv(io.StringIO(text), sep=sep, decimal=decimal)
+    # Extraer solo el primer bloque (tabla de etapas) antes de la primera línea en blanco
+    stage_lines = []
+    extra_lines = []
+    in_extra = False
+    for line in lines:
+        if not line.strip():
+            in_extra = True
+            continue
+        if not in_extra:
+            stage_lines.append(line)
+        else:
+            extra_lines.append(line)
+
+    df = pd.read_csv(io.StringIO("\n".join(stage_lines)), sep=sep, decimal=decimal)
 
     required_cols = {"Etapa", "Tipo", "G [dB]", "NF Etapa [dB]"}
     if not required_cols.issubset(set(df.columns)):
@@ -123,10 +340,42 @@ def parse_uploaded_csv(uploaded_file):
             "opmax_dbm": opmax,
         })
 
-    loaded_f_ghz = float(df["Frecuencia (GHz)"].iloc[0]) if "Frecuencia (GHz)" in df.columns and len(df) > 0 else None
-    loaded_temp_k = float(df["Temp (K)"].iloc[0]) if "Temp (K)" in df.columns and len(df) > 0 else None
+    restored_params = {
+        "f_calc_ghz": float(df["Frecuencia (GHz)"].iloc[0]) if "Frecuencia (GHz)" in df.columns and len(df) > 0 else None,
+        "temp_kelvin": float(df["Temp (K)"].iloc[0]) if "Temp (K)" in df.columns and len(df) > 0 else None,
+        "f_min_ghz": None,
+        "f_max_ghz": None,
+        "b_video_mhz": None,
+        "snr_min_db": None,
+        "pin_rf_dbm": None,
+    }
 
-    return new_stages, loaded_f_ghz, loaded_temp_k
+    # Leer parámetros de operación adicionales si vienen en el CSV
+    for line in extra_lines:
+        parts = line.split(sep)
+        if len(parts) >= 2:
+            key_str = parts[0].strip()
+            val_str = parts[1].strip().replace(",", ".")
+            try:
+                num_val = float(val_str)
+                if "F_min" in key_str:
+                    restored_params["f_min_ghz"] = num_val
+                elif "F_max" in key_str:
+                    restored_params["f_max_ghz"] = num_val
+                elif "f_calc" in key_str:
+                    restored_params["f_calc_ghz"] = num_val
+                elif "Temperatura" in key_str:
+                    restored_params["temp_kelvin"] = num_val
+                elif "B_v" in key_str or "Video" in key_str:
+                    restored_params["b_video_mhz"] = num_val
+                elif "SNR Mínimo" in key_str:
+                    restored_params["snr_min_db"] = num_val
+                elif "Pin" in key_str:
+                    restored_params["pin_rf_dbm"] = num_val
+            except ValueError:
+                pass
+
+    return new_stages, restored_params
 
 
 def compute_cascade_v4(stages, b_rf_mhz, b_video_mhz, snr_min_db, pin_rf_dbm, temp_kelvin, f_calc_ghz):
@@ -143,11 +392,11 @@ def compute_cascade_v4(stages, b_rf_mhz, b_video_mhz, snr_min_db, pin_rf_dbm, te
     cum_ip1db_dbm = np.zeros(n)
     cum_op1db_dbm = np.zeros(n)
 
-    sig_level_dbm = np.zeros(n)       # Respuesta teórica lineal (pequeña señal)
-    sig_real_dbm = np.zeros(n)        # Respuesta física con saturación/limitación propagada
+    sig_level_dbm = np.zeros(n)
+    sig_real_dbm = np.zeros(n)
     noise_floor_dbm = np.zeros(n)
-    snr_stage_db = np.zeros(n)        # SNR teórica lineal
-    snr_real_db = np.zeros(n)         # SNR física con saturación propagada
+    snr_stage_db = np.zeros(n)
+    snr_real_db = np.zeros(n)
     pmax_limited_dbm = np.zeros(n)
     is_saturated = [False] * n
 
@@ -218,10 +467,8 @@ def compute_cascade_v4(stages, b_rf_mhz, b_video_mhz, snr_min_db, pin_rf_dbm, te
         cum_ip1db_dbm[i] = mw_to_dbm(1.0 / inv_ip1db_mw)
         cum_op1db_dbm[i] = cum_ip1db_dbm[i] + cum_gain_db[i]
 
-        # 1. Señal lineal teórica (pequeña señal sin recorte)
         sig_level_dbm[i] = pin_rf_dbm + cum_gain_db[i]
 
-        # 2. Propagación física de potencia con techo de salida por etapa
         p_out_unclipped = current_sig_real + g_i_db
         stage_ceiling = min(op1_i_dbm, opmax_stage) if opmax_stage < 200.0 else op1_i_dbm
 
@@ -233,7 +480,6 @@ def compute_cascade_v4(stages, b_rf_mhz, b_video_mhz, snr_min_db, pin_rf_dbm, te
 
         sig_real_dbm[i] = current_sig_real
 
-        # Piso de ruido y SNR (teórica vs real)
         noise_floor_dbm[i] = kt0_dbm_mhz + 10.0 * np.log10(b_rf_mhz) + cum_nf_db[i] + cum_gain_db[i]
         snr_stage_db[i] = sig_level_dbm[i] - noise_floor_dbm[i]
         snr_real_db[i] = sig_real_dbm[i] - noise_floor_dbm[i]
@@ -255,7 +501,6 @@ def compute_cascade_v4(stages, b_rf_mhz, b_video_mhz, snr_min_db, pin_rf_dbm, te
 
     mds_rf_dbm = kt0_dbm_mhz + 10.0 * np.log10(b_rf_mhz) + total_nf + snr_min_db
 
-    # Ecuación Tsui/Lucas para TSS en receptores DLVA/detector
     term_inside = 2.5 * b_video_mhz + 4.0 * np.sqrt(np.maximum(2.0 * b_rf_mhz * b_video_mhz - (b_video_mhz ** 2), 1e-6))
     tss_video_dbm = kt0_dbm_mhz + total_nf + 10.0 * np.log10(np.maximum(term_inside, 1e-6))
 
@@ -398,15 +643,25 @@ def sync_stage_field(idx: int, field: str, widget_key: str, is_passive: bool = F
 
 
 def main():
-    st.title("📡 Simulador de Cascada de RF - Front-End Receiver (FER) v7.1")
+    st.title("📡 Simulador de Cascada de RF - Front-End Receiver (FER) v7.2")
     st.caption("Autor: **Jaime Huenuqueo Salazar** | *Libro: Fundamentos y Diseño de Sistemas de Guerra Electrónica / ESM*")
 
     if "warn_passive_gain" not in st.session_state:
         st.session_state["warn_passive_gain"] = False
+    if "f_min_val" not in st.session_state:
+        st.session_state["f_min_val"] = 2.0
+    if "f_max_val" not in st.session_state:
+        st.session_state["f_max_val"] = 18.0
     if "f_calc_val" not in st.session_state:
         st.session_state["f_calc_val"] = 10.0
     if "temp_kelvin_val" not in st.session_state:
         st.session_state["temp_kelvin_val"] = 290.0
+    if "b_video_val" not in st.session_state:
+        st.session_state["b_video_val"] = 10.0
+    if "snr_min_val" not in st.session_state:
+        st.session_state["snr_min_val"] = 12.0
+    if "pin_rf_val" not in st.session_state:
+        st.session_state["pin_rf_val"] = -40.0
 
     # --- IMPORTAR / CARGAR CADENA CSV ---
     st.sidebar.header("📂 Cargar Cadena Guardada")
@@ -418,13 +673,23 @@ def main():
     if uploaded_csv is not None:
         if st.sidebar.button("🔄 Aplicar CSV Cargado", use_container_width=True):
             try:
-                imported_stages, imp_f, imp_t = parse_uploaded_csv(uploaded_csv)
+                imported_stages, r_params = parse_uploaded_csv(uploaded_csv)
                 st.session_state.stages = imported_stages
-                if imp_f is not None and 0.01 <= imp_f <= 110.0:
-                    st.session_state["f_calc_val"] = imp_f
-                if imp_t is not None and 1.0 <= imp_t <= 600.0:
-                    st.session_state["temp_kelvin_val"] = imp_t
-                st.sidebar.success(f"✅ {len(imported_stages)} etapas cargadas.")
+                if r_params["f_min_ghz"] is not None:
+                    st.session_state["f_min_val"] = r_params["f_min_ghz"]
+                if r_params["f_max_ghz"] is not None:
+                    st.session_state["f_max_val"] = r_params["f_max_ghz"]
+                if r_params["f_calc_ghz"] is not None and 0.01 <= r_params["f_calc_ghz"] <= 110.0:
+                    st.session_state["f_calc_val"] = r_params["f_calc_ghz"]
+                if r_params["temp_kelvin"] is not None and 1.0 <= r_params["temp_kelvin"] <= 600.0:
+                    st.session_state["temp_kelvin_val"] = r_params["temp_kelvin"]
+                if r_params["b_video_mhz"] is not None:
+                    st.session_state["b_video_val"] = r_params["b_video_mhz"]
+                if r_params["snr_min_db"] is not None:
+                    st.session_state["snr_min_val"] = r_params["snr_min_db"]
+                if r_params["pin_rf_dbm"] is not None:
+                    st.session_state["pin_rf_val"] = r_params["pin_rf_dbm"]
+                st.sidebar.success(f"✅ {len(imported_stages)} etapas y parámetros cargados.")
                 st.rerun()
             except Exception as e:
                 st.sidebar.error(f"Error al leer CSV: {e}")
@@ -433,9 +698,13 @@ def main():
     st.sidebar.header("🌐 Cobertura Espectral")
     col_f1, col_f2 = st.sidebar.columns(2)
     with col_f1:
-        f_min_ghz = st.number_input("F_min (GHz)", min_value=0.01, max_value=100.0, value=2.0, step=0.5)
+        f_min_ghz = st.number_input("F_min (GHz)", min_value=0.01, max_value=100.0,
+                                    value=float(st.session_state["f_min_val"]), step=0.5)
+        st.session_state["f_min_val"] = f_min_ghz
     with col_f2:
-        f_max_ghz = st.number_input("F_max (GHz)", min_value=0.02, max_value=110.0, value=18.0, step=0.5)
+        f_max_ghz = st.number_input("F_max (GHz)", min_value=0.02, max_value=110.0,
+                                    value=float(st.session_state["f_max_val"]), step=0.5)
+        st.session_state["f_max_val"] = f_max_ghz
 
     if f_max_ghz <= f_min_ghz:
         st.sidebar.error("F_max debe ser mayor a F_min")
@@ -468,14 +737,20 @@ def main():
     kt_val = compute_noise_power_density_dbm_mhz(temp_kelvin)
     st.sidebar.caption(f"Densidad k*T: **{kt_val:.2f} dBm/MHz** (a {temp_kelvin:.1f} K)")
 
-    b_video_mhz = st.sidebar.number_input("Ancho Banda Video, B_v (MHz)", min_value=0.1, max_value=200.0, value=10.0,
+    b_video_mhz = st.sidebar.number_input("Ancho Banda Video, B_v (MHz)", min_value=0.1, max_value=200.0,
+                                          value=float(st.session_state["b_video_val"]),
                                           step=1.0, help="Ancho de banda post-detección de envolvente (DLVA)")
-    snr_min_db = st.sidebar.number_input("SNR mínimo de detección (dB)", min_value=0.0, max_value=30.0, value=12.0,
-                                         step=0.5)
-    pin_rf_dbm = st.sidebar.number_input("Potencia Entrada Pin (dBm)", min_value=-130.0, max_value=30.0, value=-40.0,
-                                         step=5.0)
+    st.session_state["b_video_val"] = b_video_mhz
 
-    # Catálogo con separación explícita entre Diodo Limitador y Diodo PIN
+    snr_min_db = st.sidebar.number_input("SNR mínimo de detección (dB)", min_value=0.0, max_value=30.0,
+                                         value=float(st.session_state["snr_min_val"]), step=0.5)
+    st.session_state["snr_min_val"] = snr_min_db
+
+    pin_rf_dbm = st.sidebar.number_input("Potencia Entrada Pin (dBm)", min_value=-130.0, max_value=30.0,
+                                         value=float(st.session_state["pin_rf_val"]), step=5.0)
+    st.session_state["pin_rf_val"] = pin_rf_dbm
+
+    # Catálogo
     component_templates = {
         "Cable Coaxial RF": {"type": "Cable RF", "pn": "RG-142", "gain_db": -2.5, "nf_db": 2.5, "op1db_dbm": 45.0,
                              "oip3_dbm": 249.0, "oip2_dbm": 249.0, "opmax_dbm": 249.0},
@@ -573,7 +848,7 @@ def main():
         })
         st.rerun()
 
-    # Estado por defecto actualizado con Diodo Limitador
+    # Estado por defecto
     if "stages" not in st.session_state:
         st.session_state.stages = [
             {"id": "s1", "name": "Antena Espiral ESM", "pn": "ANT-ESM-01", "type": "Antena", "gain_db": 6.0,
@@ -607,7 +882,7 @@ def main():
     except Exception:
         st.sidebar.markdown(f"**URL:** {app_url}")
 
-    # Cálculo y Diagrama Esquemático (siempre actualizado vía callbacks on_change)
+    # Cálculo y Diagrama Esquemático
     _, temp_summary = compute_cascade_v4(
         st.session_state.stages, b_rf_mhz, b_video_mhz, snr_min_db, pin_rf_dbm, temp_kelvin, f_calc_ghz
     )
@@ -863,14 +1138,36 @@ def main():
     st.subheader(f"📑 Tabla Resumen de Etapas [@ f_calc = {f_calc_ghz:.2f} GHz | T = {temp_kelvin:.1f} K]")
     st.dataframe(results_df, use_container_width=True)
 
-    # Exportación CSV compatible directamente con Excel en configuración regional en español (';' y ',')
-    csv_data = results_df.to_csv(index=False, sep=';', decimal=',').encode('utf-8-sig')
-    st.download_button(
-        label=f"📥 Exportar Tabla Completa con PNs @ {f_calc_ghz:.2f}GHz & {temp_kelvin:.0f}K (CSV Excel)",
-        data=csv_data,
-        file_name=f"cascada_fer_{f_calc_ghz:.2f}GHz_{temp_kelvin:.0f}K.csv",
-        mime="text/csv"
-    )
+    op_params_dict = {
+        "f_min_ghz": f_min_ghz,
+        "f_max_ghz": f_max_ghz,
+        "b_rf_mhz": b_rf_mhz,
+        "f_calc_ghz": f_calc_ghz,
+        "temp_kelvin": temp_kelvin,
+        "b_video_mhz": b_video_mhz,
+        "snr_min_db": snr_min_db,
+        "pin_rf_dbm": pin_rf_dbm,
+    }
+
+    col_exp1, col_exp2 = st.columns(2)
+    with col_exp1:
+        csv_data = build_enriched_csv(results_df, op_params_dict, summary)
+        st.download_button(
+            label=f"📥 Exportar Tabla + Parámetros + Métricas (CSV)",
+            data=csv_data,
+            file_name=f"cascada_fer_{f_calc_ghz:.2f}GHz_{temp_kelvin:.0f}K.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
+    with col_exp2:
+        xlsx_data = build_excel_report(results_df, op_params_dict, summary)
+        st.download_button(
+            label=f"📊 Exportar Reporte Completo con Gráficas (Excel .xlsx)",
+            data=xlsx_data,
+            file_name=f"cascada_fer_{f_calc_ghz:.2f}GHz_{temp_kelvin:.0f}K.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True
+        )
 
     # --- SECCIÓN DE RESUMEN DE FÓRMULAS ---
     st.markdown("---")
