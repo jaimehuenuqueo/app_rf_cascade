@@ -1,13 +1,6 @@
 """
-Simulador Interactivo de Cascada de RF para Front-End Receiver (FER) - Versión 6.7
+Simulador Interactivo de Cascada de RF para Front-End Receiver (FER) - Versión 6.8
 Autor: Jaime | Libro: Fundamentos y Diseño de Sistemas de Guerra Electrónica / ESM
-
-Mejoras v6.7:
-1. Corrección total del menú 'Añadir Etapa': actualización reactiva síncrona sin congelamiento por st.form.
-2. Inclusión formal de la métrica TSS (Tangential Signal Sensitivity) para detectores DLVA.
-3. Control interactivo de Ancho de Banda de Video (B_v) integrado al cálculo de TSS.
-4. Despliegue de métricas clave completas: MDS, TSS, SFDR, IDR, IP1dB, OIP3, OIP2.
-5. Sección desplegable final con el Resumen de Fórmulas y Fundamentos Teóricos.
 """
 
 import io
@@ -19,7 +12,7 @@ import pandas as pd
 import plotly.graph_objects as go
 
 st.set_page_config(
-    page_title="Simulador FER v4.7 - Jaime",
+    page_title="Simulador FER v6.8 - Jaime",
     page_icon="📡",
     layout="wide"
 )
@@ -286,24 +279,44 @@ def render_block_diagram_v4(stages, is_saturated, f_calc_ghz, temp_kelvin):
     arrow_html = '<div style="display:inline-block; vertical-align:middle; color:#63B3ED; font-weight:bold; font-size:16px; margin:0 2px;">▶</div>'
 
     diagram_html = (
-            '<div style="display:block; overflow-x:auto; white-space:nowrap; padding:15px; '
-            'background:#1A202C; border-radius:10px; border:1px solid #2D3748; margin-bottom:20px;">'
-            + arrow_html.join(cards) +
-            arrow_html +
-            '<div style="display:inline-block; vertical-align:top; background:#2D3748; border:1px solid #4A5568; '
-            'border-radius:8px; padding:10px 14px; min-width:110px; text-align:center;">'
-            '<div style="font-size:10px; color:#A0AEC0; font-weight:bold;">DESTINO</div>'
-            '<div style="font-size:13px; color:#FFFFFF; font-weight:bold; margin-top:3px;">🎯 Salida FER</div>'
-            f'<div style="font-size:10px; color:#90CDF4;">@{f_calc_ghz:.2f}GHz, {temp_kelvin:.1f}K</div>'
-            '</div>'
-            '</div>'
+        '<div style="display:block; overflow-x:auto; white-space:nowrap; padding:15px; '
+        'background:#1A202C; border-radius:10px; border:1px solid #2D3748; margin-bottom:20px;">'
+        + arrow_html.join(cards) +
+        arrow_html +
+        '<div style="display:inline-block; vertical-align:top; background:#2D3748; border:1px solid #4A5568; '
+        'border-radius:8px; padding:10px 14px; min-width:110px; text-align:center;">'
+        '<div style="font-size:10px; color:#A0AEC0; font-weight:bold;">DESTINO</div>'
+        '<div style="font-size:13px; color:#FFFFFF; font-weight:bold; margin-top:3px;">🎯 Salida FER</div>'
+        f'<div style="font-size:10px; color:#90CDF4;">@{f_calc_ghz:.2f}GHz, {temp_kelvin:.1f}K</div>'
+        '</div>'
+        '</div>'
     )
     st.markdown(diagram_html, unsafe_allow_html=True)
 
 
+def sync_stage_field(idx: int, field: str, widget_key: str, is_passive: bool = False):
+    """Callback síncrono: actualiza st.session_state.stages antes de renderizar el diagrama."""
+    val = st.session_state[widget_key]
+    if field == "gain_db" and is_passive:
+        val = float(val)
+        if val > 0:
+            val = -abs(val)
+            st.session_state[widget_key] = val
+            st.session_state["warn_passive_gain"] = True
+        st.session_state.stages[idx]["gain_db"] = val
+        st.session_state.stages[idx]["nf_db"] = abs(val)
+        stg_id = st.session_state.stages[idx]["id"]
+        st.session_state[f"nf_{stg_id}"] = abs(val)
+    else:
+        st.session_state.stages[idx][field] = val
+
+
 def main():
-    st.title("📡 Simulador de Cascada de RF - Front-End Receiver (FER) v6.7")
+    st.title("📡 Simulador de Cascada de RF - Front-End Receiver (FER) v6.8")
     st.caption("Autor: **Jaime Huenuqueo Salazar** | *Libro: Fundamentos y Diseño de Sistemas de Guerra Electrónica / ESM*")
+
+    if "warn_passive_gain" not in st.session_state:
+        st.session_state["warn_passive_gain"] = False
 
     st.sidebar.header("🌐 Cobertura Espectral")
     col_f1, col_f2 = st.sidebar.columns(2)
@@ -380,37 +393,56 @@ def main():
                                "op1db_dbm": 8.0, "oip3_dbm": 18.0, "oip2_dbm": 38.0, "opmax_dbm": 12.0},
     }
 
-    # --- SECCIÓN AÑADIR ETAPA (CORREGIDA SIN ST.FORM RIGIDO) ---
+    # --- SECCIÓN AÑADIR ETAPA (CLAVES DINÁMICAS POR PLANTILLA) ---
     st.sidebar.markdown("---")
     st.sidebar.header("➕ Añadir Etapa")
     sel_template = st.sidebar.selectbox("Seleccionar Plantilla:", list(component_templates.keys()))
     t_vals = component_templates[sel_template]
     is_tmpl_passive = is_passive_component(t_vals["type"], sel_template)
 
-    c_name = st.sidebar.text_input("Nombre de la Etapa:", value=sel_template)
-    c_pn = st.sidebar.text_input("Part Number (PN):", value=t_vals.get("pn", "N/A"))
+    c_name = st.sidebar.text_input("Nombre de la Etapa:", value=sel_template, key=f"add_name_{sel_template}")
+    c_pn = st.sidebar.text_input("Part Number (PN):", value=t_vals.get("pn", "N/A"), key=f"add_pn_{sel_template}")
     c_type = t_vals["type"]
 
     if is_tmpl_passive:
         st.sidebar.caption("ℹ️ *Pasivo: G debe ser <= 0 dB. La NF se autocalcula como |G|.*")
-        raw_gain = st.sidebar.number_input("Pérdida / Ganancia G (dB):", value=float(t_vals["gain_db"]), max_value=0.0,
-                                           step=0.5, key="sidebar_add_g")
+        raw_gain = st.sidebar.number_input(
+            "Pérdida / Ganancia G (dB):",
+            value=float(t_vals["gain_db"]),
+            max_value=0.0,
+            step=0.5,
+            key=f"add_g_pas_{sel_template}"
+        )
         if raw_gain > 0:
             raw_gain = -abs(raw_gain)
             st.sidebar.warning("⚠️ Valor forzado a negativo")
-        c_gain = raw_gain
+        c_gain = float(raw_gain)
         c_nf = abs(c_gain)
-        st.sidebar.number_input("Figura de Ruido NF (dB):", value=float(c_nf), disabled=True, key="sidebar_add_nf_dis")
+        st.sidebar.number_input(
+            "Figura de Ruido NF (dB):",
+            value=float(c_nf),
+            disabled=True,
+            key=f"add_nf_pas_{sel_template}_{c_nf}"
+        )
     else:
-        c_gain = st.sidebar.number_input("Ganancia G (dB):", value=float(t_vals["gain_db"]), step=0.5,
-                                         key="sidebar_add_g_act")
-        c_nf = st.sidebar.number_input("Figura de Ruido NF (dB):", value=float(t_vals["nf_db"]), min_value=0.0,
-                                       step=0.5, key="sidebar_add_nf_act")
+        c_gain = float(st.sidebar.number_input(
+            "Ganancia G (dB):",
+            value=float(t_vals["gain_db"]),
+            step=0.5,
+            key=f"add_g_act_{sel_template}"
+        ))
+        c_nf = float(st.sidebar.number_input(
+            "Figura de Ruido NF (dB):",
+            value=float(t_vals["nf_db"]),
+            min_value=0.0,
+            step=0.5,
+            key=f"add_nf_act_{sel_template}"
+        ))
 
-    c_op1 = st.sidebar.number_input("OP1dB de Salida (dBm):", value=float(t_vals["op1db_dbm"]), step=1.0)
-    c_oip3 = st.sidebar.number_input("OIP3 de Salida (dBm):", value=float(t_vals.get("oip3_dbm", 249.0)), step=1.0)
-    c_oip2 = st.sidebar.number_input("OIP2 de Salida (dBm):", value=float(t_vals.get("oip2_dbm", 249.0)), step=1.0)
-    c_opmax = st.sidebar.number_input("OPmax Límite (dBm):", value=float(t_vals.get("opmax_dbm", 249.0)), step=1.0)
+    c_op1 = float(st.sidebar.number_input("OP1dB de Salida (dBm):", value=float(t_vals["op1db_dbm"]), step=1.0, key=f"add_op1_{sel_template}"))
+    c_oip3 = float(st.sidebar.number_input("OIP3 de Salida (dBm):", value=float(t_vals.get("oip3_dbm", 249.0)), step=1.0, key=f"add_oip3_{sel_template}"))
+    c_oip2 = float(st.sidebar.number_input("OIP2 de Salida (dBm):", value=float(t_vals.get("oip2_dbm", 249.0)), step=1.0, key=f"add_oip2_{sel_template}"))
+    c_opmax = float(st.sidebar.number_input("OPmax Límite (dBm):", value=float(t_vals.get("opmax_dbm", 249.0)), step=1.0, key=f"add_opmax_{sel_template}"))
 
     if st.sidebar.button("➕ Insertar Etapa en la Cadena", use_container_width=True):
         if "stages" not in st.session_state:
@@ -457,6 +489,7 @@ def main():
     except Exception:
         st.sidebar.markdown(f"**URL:** {app_url}")
 
+    # Cálculo y Diagrama Esquemático (siempre actualizado vía callbacks on_change)
     _, temp_summary = compute_cascade_v4(
         st.session_state.stages, b_rf_mhz, b_video_mhz, snr_min_db, pin_rf_dbm, temp_kelvin, f_calc_ghz
     )
@@ -482,45 +515,20 @@ def main():
     h8.markdown("**Tipo**")
     h9.markdown("**Mover / Quitar**")
 
-    warn_passive_gain = False
-
     for i in range(len(st.session_state.stages)):
         stg = st.session_state.stages[i]
         stg_id = stg["id"]
         is_stg_passive = is_passive_component(stg.get("type", ""), stg.get("name", ""))
 
-        c0, c1, c2, c3, c4, c5, c6, c7, c8, c9 = st.columns(col_w)
-        c0.markdown(f"**E{i + 1}**")
-
-        stg['name'] = c1.text_input("Nombre", value=stg['name'], key=f"name_{stg_id}", label_visibility="collapsed")
-        stg['pn'] = c1.text_input("PN", value=stg.get('pn', 'N/A'), key=f"pn_{stg_id}", label_visibility="collapsed")
-
-        if is_stg_passive:
-            if f"g_{stg_id}" in st.session_state:
-                cur_g = float(st.session_state[f"g_{stg_id}"])
-            else:
-                cur_g = float(stg["gain_db"])
-
-            if cur_g > 0:
-                cur_g = -abs(cur_g)
-                st.session_state[f"g_{stg_id}"] = cur_g
-                warn_passive_gain = True
-
-            stg["gain_db"] = cur_g
-            stg["nf_db"] = abs(cur_g)
-            st.session_state[f"nf_{stg_id}"] = float(abs(cur_g))
-
-            c2.number_input("G", key=f"g_{stg_id}", label_visibility="collapsed")
-            c3.number_input("NF", key=f"nf_{stg_id}", disabled=True, label_visibility="collapsed")
-        else:
-            if f"g_{stg_id}" not in st.session_state:
-                st.session_state[f"g_{stg_id}"] = float(stg["gain_db"])
-            if f"nf_{stg_id}" not in st.session_state:
-                st.session_state[f"nf_{stg_id}"] = float(stg["nf_db"])
-
-            stg['gain_db'] = c2.number_input("G", key=f"g_{stg_id}", label_visibility="collapsed")
-            stg['nf_db'] = c3.number_input("NF", min_value=0.0, key=f"nf_{stg_id}", label_visibility="collapsed")
-
+        # Inicializar claves en session_state si no existen
+        if f"name_{stg_id}" not in st.session_state:
+            st.session_state[f"name_{stg_id}"] = stg["name"]
+        if f"pn_{stg_id}" not in st.session_state:
+            st.session_state[f"pn_{stg_id}"] = stg.get("pn", "N/A")
+        if f"g_{stg_id}" not in st.session_state:
+            st.session_state[f"g_{stg_id}"] = float(stg["gain_db"])
+        if f"nf_{stg_id}" not in st.session_state:
+            st.session_state[f"nf_{stg_id}"] = float(stg["nf_db"])
         if f"op1_{stg_id}" not in st.session_state:
             st.session_state[f"op1_{stg_id}"] = float(stg.get("op1db_dbm", 30.0))
         if f"oip3_{stg_id}" not in st.session_state:
@@ -530,19 +538,60 @@ def main():
         if f"opmax_{stg_id}" not in st.session_state:
             st.session_state[f"opmax_{stg_id}"] = float(stg.get("opmax_dbm", 249.0))
 
-        stg['op1db_dbm'] = c4.number_input("OP1", key=f"op1_{stg_id}", label_visibility="collapsed")
+        c0, c1, c2, c3, c4, c5, c6, c7, c8, c9 = st.columns(col_w)
+        c0.markdown(f"**E{i + 1}**")
+
+        c1.text_input(
+            "Nombre", key=f"name_{stg_id}", label_visibility="collapsed",
+            on_change=sync_stage_field, args=(i, "name", f"name_{stg_id}")
+        )
+        c1.text_input(
+            "PN", key=f"pn_{stg_id}", label_visibility="collapsed",
+            on_change=sync_stage_field, args=(i, "pn", f"pn_{stg_id}")
+        )
+
+        if is_stg_passive:
+            st.session_state[f"nf_{stg_id}"] = float(abs(stg["gain_db"]))
+            c2.number_input(
+                "G", key=f"g_{stg_id}", label_visibility="collapsed",
+                on_change=sync_stage_field, args=(i, "gain_db", f"g_{stg_id}", True)
+            )
+            c3.number_input("NF", key=f"nf_{stg_id}", disabled=True, label_visibility="collapsed")
+        else:
+            c2.number_input(
+                "G", key=f"g_{stg_id}", label_visibility="collapsed",
+                on_change=sync_stage_field, args=(i, "gain_db", f"g_{stg_id}", False)
+            )
+            c3.number_input(
+                "NF", min_value=0.0, key=f"nf_{stg_id}", label_visibility="collapsed",
+                on_change=sync_stage_field, args=(i, "nf_db", f"nf_{stg_id}", False)
+            )
+
+        c4.number_input(
+            "OP1", key=f"op1_{stg_id}", label_visibility="collapsed",
+            on_change=sync_stage_field, args=(i, "op1db_dbm", f"op1_{stg_id}")
+        )
         calc_ip1_val = stg['op1db_dbm'] - stg['gain_db']
         c4.caption(f"IP1: {calc_ip1_val:+.1f}dBm")
 
-        stg['oip3_dbm'] = c5.number_input("OIP3", key=f"oip3_{stg_id}", label_visibility="collapsed")
+        c5.number_input(
+            "OIP3", key=f"oip3_{stg_id}", label_visibility="collapsed",
+            on_change=sync_stage_field, args=(i, "oip3_dbm", f"oip3_{stg_id}")
+        )
         calc_iip3_val = stg['oip3_dbm'] - stg['gain_db']
         c5.caption(f"IIP3: {calc_iip3_val:+.1f}dBm")
 
-        stg['oip2_dbm'] = c6.number_input("OIP2", key=f"oip2_{stg_id}", label_visibility="collapsed")
+        c6.number_input(
+            "OIP2", key=f"oip2_{stg_id}", label_visibility="collapsed",
+            on_change=sync_stage_field, args=(i, "oip2_dbm", f"oip2_{stg_id}")
+        )
         calc_iip2_val = stg['oip2_dbm'] - stg['gain_db']
         c6.caption(f"IIP2: {calc_iip2_val:+.1f}dBm")
 
-        stg['opmax_dbm'] = c7.number_input("OPmax", key=f"opmax_{stg_id}", label_visibility="collapsed")
+        c7.number_input(
+            "OPmax", key=f"opmax_{stg_id}", label_visibility="collapsed",
+            on_change=sync_stage_field, args=(i, "opmax_dbm", f"opmax_{stg_id}")
+        )
 
         tag_color = "#4FD1C5" if is_stg_passive else "#F6AD55"
         tag_label = "Pasivo" if is_stg_passive else "Activo"
@@ -553,20 +602,21 @@ def main():
         if i > 0:
             if btn_col1.button("⬅️", key=f"up_{stg_id}", help="Mover hacia Antena"):
                 st.session_state.stages[i], st.session_state.stages[i - 1] = st.session_state.stages[i - 1], \
-                st.session_state.stages[i]
+                    st.session_state.stages[i]
                 st.rerun()
         if i < len(st.session_state.stages) - 1:
             if btn_col2.button("➡️", key=f"down_{stg_id}", help="Mover hacia Salida"):
                 st.session_state.stages[i], st.session_state.stages[i + 1] = st.session_state.stages[i + 1], \
-                st.session_state.stages[i]
+                    st.session_state.stages[i]
                 st.rerun()
         if btn_col3.button("❌", key=f"del_{stg_id}", help="Eliminar etapa"):
             st.session_state.stages.pop(i)
             st.rerun()
 
-    if warn_passive_gain:
+    if st.session_state.get("warn_passive_gain", False):
         st.warning(
             "⚠️ **Aviso de signo:** En componentes pasivas la ganancia se forzó a negativa (-X.X dB) y la NF se actualizó síncronamente a |G|.")
+        st.session_state["warn_passive_gain"] = False
 
     if st.button("🗑️ Vaciar Toda la Cadena"):
         st.session_state.stages = []
@@ -682,9 +732,10 @@ def main():
     st.subheader(f"📑 Tabla Resumen de Etapas [@ f_calc = {f_calc_ghz:.2f} GHz | T = {temp_kelvin:.1f} K]")
     st.dataframe(results_df, use_container_width=True)
 
-    csv_data = results_df.to_csv(index=False).encode('utf-8')
+    # Exportación CSV compatible directamente con Excel en configuración regional en español (';' y ',')
+    csv_data = results_df.to_csv(index=False, sep=';', decimal=',').encode('utf-8-sig')
     st.download_button(
-        label=f"📥 Exportar Tabla Completa con PNs @ {f_calc_ghz:.2f}GHz & {temp_kelvin:.0f}K (CSV)",
+        label=f"📥 Exportar Tabla Completa con PNs @ {f_calc_ghz:.2f}GHz & {temp_kelvin:.0f}K (CSV Excel)",
         data=csv_data,
         file_name=f"cascada_fer_{f_calc_ghz:.2f}GHz_{temp_kelvin:.0f}K.csv",
         mime="text/csv"
