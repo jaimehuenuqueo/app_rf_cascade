@@ -1,10 +1,10 @@
 """
-Simulador Interactivo de Cascada de RF para Front-End Receiver (FER) - Versión 7.0
+Simulador Interactivo de Cascada de RF para Front-End Receiver (FER) - Versión 7.1
 Autor: Jaime | Libro: Fundamentos y Diseño de Sistemas de Guerra Electrónica / ESM
 
-Mejoras v7.0:
-1. Modelado físico de saturación propagada etapa por etapa (Psig Real y SNR Real).
-2. Comparación gráfica directa entre respuesta lineal (pequeña señal) y respuesta saturada.
+Mejoras v7.1:
+1. Separación de componentes de protección/control en dos etapas distintas: 'Diodo Limitador' y 'Diodo PIN'.
+2. Modelado físico de saturación propagada etapa por etapa (Psig Real y SNR Real).
 3. Exportación CSV compatible con Excel en español (sep=';', decimal=',', utf-8-sig) e importación de CSV.
 4. Claves dinámicas por plantilla en 'Añadir Etapa' y diagrama esquemático síncrono.
 """
@@ -19,7 +19,7 @@ import pandas as pd
 import plotly.graph_objects as go
 
 st.set_page_config(
-    page_title="Simulador FER v7.0 - Jaime",
+    page_title="Simulador FER v7.1 - Jaime",
     page_icon="📡",
     layout="wide"
 )
@@ -28,7 +28,8 @@ K_BOLTZMANN = 1.380649e-23  # J/K
 
 PASSIVE_KEYWORDS = [
     "cable", "atenuador", "divisor", "divider", "filtro",
-    "switch", "spdt", "sp3t", "sp4t", "diplexer", "triplexer", "protección pin", "limitador"
+    "switch", "spdt", "sp3t", "sp4t", "diplexer", "triplexer",
+    "diodo limitador", "diodo pin", "limitador"
 ]
 
 
@@ -338,9 +339,14 @@ def render_block_diagram_v4(stages, is_saturated, f_calc_ghz, temp_kelvin):
         stype = s["type"]
         pn_val = s.get("pn", "")
         pn_str = f"<div style='font-size:10px; color:#F6AD55; font-weight:bold;'>PN: {pn_val}</div>" if pn_val else ""
-        icon = "📡" if "antena" in stype.lower() else ("🔄" if "converter" in stype.lower() else (
-            "🔀" if "plexer" in stype.lower() or "divider" in stype.lower() or "divisor" in stype.lower() else (
-                "〰️" if "cable" in stype.lower() else "📦")))
+        icon = (
+            "📡" if "antena" in stype.lower() else
+            "🔄" if "converter" in stype.lower() else
+            "🔀" if "plexer" in stype.lower() or "divider" in stype.lower() or "divisor" in stype.lower() else
+            "🛡️" if "limitador" in stype.lower() else
+            "🎛️" if "diodo pin" in stype.lower() or "switch" in stype.lower() else
+            "〰️" if "cable" in stype.lower() else "📦"
+        )
 
         card_html = (
             f'<div style="display:inline-block; vertical-align:top; background:{bg}; '
@@ -392,7 +398,7 @@ def sync_stage_field(idx: int, field: str, widget_key: str, is_passive: bool = F
 
 
 def main():
-    st.title("📡 Simulador de Cascada de RF - Front-End Receiver (FER) v7.0")
+    st.title("📡 Simulador de Cascada de RF - Front-End Receiver (FER) v7.1")
     st.caption("Autor: **Jaime Huenuqueo Salazar** | *Libro: Fundamentos y Diseño de Sistemas de Guerra Electrónica / ESM*")
 
     if "warn_passive_gain" not in st.session_state:
@@ -469,7 +475,7 @@ def main():
     pin_rf_dbm = st.sidebar.number_input("Potencia Entrada Pin (dBm)", min_value=-130.0, max_value=30.0, value=-40.0,
                                          step=5.0)
 
-    # Catálogo
+    # Catálogo con separación explícita entre Diodo Limitador y Diodo PIN
     component_templates = {
         "Cable Coaxial RF": {"type": "Cable RF", "pn": "RG-142", "gain_db": -2.5, "nf_db": 2.5, "op1db_dbm": 45.0,
                              "oip3_dbm": 249.0, "oip2_dbm": 249.0, "opmax_dbm": 249.0},
@@ -491,8 +497,10 @@ def main():
                                            "op1db_dbm": 40.0, "oip3_dbm": 249.0, "oip2_dbm": 249.0, "opmax_dbm": 249.0},
         "Filtro Preselector": {"type": "Filtro", "pn": "BPF-0218", "gain_db": -2.0, "nf_db": 2.0, "op1db_dbm": 35.0,
                                "oip3_dbm": 249.0, "oip2_dbm": 249.0, "opmax_dbm": 249.0},
-        "Limitador PIN (Protección)": {"type": "Protección PIN", "pn": "LM-0218", "gain_db": -1.0, "nf_db": 1.0,
-                                       "op1db_dbm": 24.0, "oip3_dbm": 249.0, "oip2_dbm": 249.0, "opmax_dbm": 15.0},
+        "Diodo Limitador": {"type": "Diodo Limitador", "pn": "LM-0218", "gain_db": -1.0, "nf_db": 1.0,
+                            "op1db_dbm": 24.0, "oip3_dbm": 249.0, "oip2_dbm": 249.0, "opmax_dbm": 15.0},
+        "Diodo PIN": {"type": "Diodo PIN", "pn": "MA4P7104F", "gain_db": -1.2, "nf_db": 1.2,
+                      "op1db_dbm": 33.0, "oip3_dbm": 249.0, "oip2_dbm": 249.0, "opmax_dbm": 249.0},
         "Antena ESM (Espiral / Bocina)": {"type": "Antena", "pn": "ANT-ESM-01", "gain_db": 6.0, "nf_db": 0.0,
                                           "op1db_dbm": 50.0, "oip3_dbm": 249.0, "oip2_dbm": 249.0, "opmax_dbm": 249.0},
         "Amplificador LNA (GaN/GaAs)": {"type": "LNA", "pn": "CMD283C3", "gain_db": 20.0, "nf_db": 2.2,
@@ -565,14 +573,14 @@ def main():
         })
         st.rerun()
 
-    # Estado por defecto
+    # Estado por defecto actualizado con Diodo Limitador
     if "stages" not in st.session_state:
         st.session_state.stages = [
             {"id": "s1", "name": "Antena Espiral ESM", "pn": "ANT-ESM-01", "type": "Antena", "gain_db": 6.0,
              "nf_db": 0.0, "op1db_dbm": 50.0, "oip3_dbm": 249.0, "oip2_dbm": 249.0, "opmax_dbm": 249.0},
             {"id": "s2", "name": "Cable Coaxial Entrada", "pn": "RG-142", "type": "Cable RF", "gain_db": -2.5,
              "nf_db": 2.5, "op1db_dbm": 45.0, "oip3_dbm": 249.0, "oip2_dbm": 249.0, "opmax_dbm": 249.0},
-            {"id": "s3", "name": "Limitador PIN", "pn": "LM-0218", "type": "Protección PIN", "gain_db": -1.0,
+            {"id": "s3", "name": "Diodo Limitador", "pn": "LM-0218", "type": "Diodo Limitador", "gain_db": -1.0,
              "nf_db": 1.0, "op1db_dbm": 24.0, "oip3_dbm": 249.0, "oip2_dbm": 249.0, "opmax_dbm": 15.0},
             {"id": "s4", "name": "LNA GaN Banda Ancha", "pn": "CMD283C3", "type": "LNA", "gain_db": 20.0, "nf_db": 2.2,
              "op1db_dbm": 20.0, "oip3_dbm": 32.0, "oip2_dbm": 52.0, "opmax_dbm": 249.0},
